@@ -1,12 +1,11 @@
 // Import the functions you need from the SDKs you need
 import {
   addDoc,
-  arrayUnion,
   collection,
   doc,
   getFirestore,
   Timestamp,
-  updateDoc,
+  runTransaction,
 } from "firebase/firestore"
 import { v4 } from "uuid"
 import countryCodes from "../assets/countryCodes"
@@ -32,6 +31,7 @@ export const createGame = async (
 ) => {
   const newGame: Omit<Game, "id"> & { ttl: Timestamp } = {
     questionRounds: [],
+    revision: 0,
     questions: selectedSets.reduce<Question[]>((acc, set) => {
       return [...acc, ...set.questions]
     }, []),
@@ -57,9 +57,14 @@ export const createPlayer = async (
     isDead: false,
   }
 
-  // Add the player to the players array
-  await updateDoc(doc(db, "games", gameId), {
-    players: arrayUnion(player),
+  const ref = doc(db, "games", gameId)
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref)
+    if (!snap.exists()) throw new Error("Game not found")
+    const live = snap.data() as Game
+    if (live.isOver || live.questionRounds?.length) throw new Error("Game already started")
+    const players = live.players || []
+    if (!players.some(p => p.id === player.id)) tx.update(ref, { players: [...players, player], revision: (live.revision || 0) + 1 })
   })
   onComplete(player.id)
 }
@@ -71,22 +76,26 @@ export const addGuess = async (
   guess: Guess,
   isDeadPlayer: boolean = false,
 ) => {
-  const updatedQuestionRound = { ...currentQuestionRound }
-
-  if (isDeadPlayer) {
-    updatedQuestionRound.deadPlayerGuesses = [
-      ...(currentQuestionRound.deadPlayerGuesses || []),
-      guess,
-    ]
-  } else {
-    updatedQuestionRound.guesses = [...currentQuestionRound.guesses, guess]
-  }
-
-  const updatedQuestionRounds = [...questionRounds]
-  updatedQuestionRounds[updatedQuestionRounds.length - 1] = updatedQuestionRound
-
-  await updateDoc(doc(db, "games", gameId), {
-    questionRounds: updatedQuestionRounds,
+  const index = questionRounds.indexOf(currentQuestionRound)
+  if (index < 0) throw new Error("Question round not found")
+  const ref = doc(db, "games", gameId)
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref)
+    if (!snap.exists()) throw new Error("Game not found")
+    const live = snap.data() as Game
+    const rounds = live.questionRounds || []
+    const round = rounds[index]
+    const player = live.players.find(p => p.id === guess.playerId)
+    if (!round || !player) throw new Error("Question or player not found")
+    if (round.question.question !== currentQuestionRound.question.question) throw new Error("Stale question")
+    const spectator = !!isDeadPlayer && player.isDead
+    if (!spectator && (player.isDead || live.isOver || round.isOver || index !== rounds.length - 1)) return
+    const field = spectator ? "deadPlayerGuesses" : "guesses"
+    const guesses = round[field] || []
+    if (guesses.some(g => g.playerId === guess.playerId)) return
+    const updated = [...rounds]
+    updated[index] = { ...round, [field]: [...guesses, guess] }
+    tx.update(ref, { questionRounds: updated, revision: (live.revision || 0) + 1 })
   })
 }
 
@@ -110,25 +119,23 @@ export const uploadQuestions = async (
 }
 
 export const revealGuess = async (game: Game, playerId: string) => {
-  const questionRound = getPreviousQuestionRound(game)
-  if (!questionRound) {
-    return
-  }
-
-  if (questionRound.revealedGuesses.includes(playerId)) {
-    return
-  }
-
-  const updatedQuestionRound = {
-    ...questionRound,
-    revealedGuesses: [...questionRound.revealedGuesses, playerId],
-  }
-
-  const updatedQuestionRounds = [...game.questionRounds]
-  const currentQuestionRoundIndex = game.questionRounds.indexOf(questionRound)
-  updatedQuestionRounds[currentQuestionRoundIndex] = updatedQuestionRound
-
-  await updateDoc(doc(db, "games", game.id), {
-    questionRounds: updatedQuestionRounds,
+  const previous = getPreviousQuestionRound(game)
+  if (!previous) return
+  const index = game.questionRounds.indexOf(previous)
+  if (index < 0) return
+  const ref = doc(db, "games", game.id)
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref)
+    if (!snap.exists()) throw new Error("Game not found")
+    const live = snap.data() as Game
+    const rounds = live.questionRounds || []
+    const round = rounds[index]
+    if (!round || !round.isOver || round.question.question !== previous.question.question) return
+    if (!live.players.some(p => p.id === playerId)) return
+    const revealed = round.revealedGuesses || []
+    if (revealed.includes(playerId)) return
+    const updated = [...rounds]
+    updated[index] = { ...round, revealedGuesses: [...revealed, playerId] }
+    tx.update(ref, { questionRounds: updated, revision: (live.revision || 0) + 1 })
   })
 }

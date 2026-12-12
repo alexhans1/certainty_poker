@@ -11,9 +11,12 @@ import (
 
 type RequestBody struct {
 	Data struct {
-		GameID   string `json:"gameId"`
-		PlayerID string `json:"playerId"`
-		Amount   int    `json:"amount"`
+		GameID        string `json:"gameId"`
+		PlayerID      string `json:"playerId"`
+		Amount        int    `json:"amount"`
+		QuestionIndex *int   `json:"questionIndex"`
+		BettingIndex  *int   `json:"bettingIndex"`
+		BetCount      *int   `json:"betCount"`
 	} `json:"data"`
 }
 
@@ -30,14 +33,15 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	success, err := handler.PlaceBet(body.Data.GameID, body.Data.PlayerID, body.Data.Amount)
+	success, err := handler.PlaceBet(body.Data.GameID, body.Data.PlayerID, body.Data.Amount, body.Data.QuestionIndex, body.Data.BettingIndex, body.Data.BetCount)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	if success {
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": nil})
 	} else {
 		w.WriteHeader(http.StatusInternalServerError)
 	}

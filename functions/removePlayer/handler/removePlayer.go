@@ -2,62 +2,61 @@ package handler
 
 import (
 	"context"
-	"log"
+	"errors"
 	"os"
-	"strings"
 
 	"cloud.google.com/go/firestore"
 	"github.com/alexhans1/certainty_poker/shared/model"
-	"github.com/sirupsen/logrus"
 )
 
-func RemovePlayer(gameID string, playerID string) (bool, error) {
-	var logger = logrus.New()
-
-	// Initialize Firestore client from the Firebase app
+func RemovePlayer(gameID, playerID string) (bool, error) {
 	ctx := context.Background()
 	projectID := os.Getenv("GOOGLE_PROJECT_ID")
 	if projectID == "" {
-		log.Fatal("GOOGLE_PROJECT_ID environment variable is not set")
+		return false, errors.New("GOOGLE_PROJECT_ID not set")
 	}
 	client, err := firestore.NewClientWithDatabase(ctx, projectID, "certainty-poker")
 	if err != nil {
-		log.Fatalf("Error initializing Firestore client: %v", err)
-	}
-	defer client.Close()
-
-	game, err := model.FindGame(ctx, client, gameID)
-	if err != nil {
 		return false, err
 	}
-
-	game.RemovePlayer(playerID)
-
-	if game.HasStarted() {
-		cqr := game.CurrentQuestionRound()
-		cbr := cqr.CurrentBettingRound()
-
-		if cbr.IsFinished() {
-			if cqr.IsFinished() {
-				cqr.DistributePot()
-				if game.IsFinished() {
-					logger.Info("game is finished after player left the game")
-				} else {
+	defer client.Close()
+	err = model.UpdateGame(ctx, client, gameID, func(game *model.Game) error {
+		if game.FindPlayer(playerID) == nil {
+			return nil
+		}
+		game.RemovePlayer(playerID)
+		if !game.HasStarted() || game.IsOver {
+			return nil
+		}
+		q := game.CurrentQuestionRound()
+		if q.IsOver {
+			return nil
+		}
+		// Removing the final opponent may leave no actionable player. Settle first.
+		if len(game.ActivePlayers()) <= 1 || len(game.ActionablePlayers()) == 0 {
+			q.IsShowdown = len(game.ActivePlayers()) > 1
+			if err := q.DistributePot(); err != nil {
+				return err
+			}
+			if !game.IsFinished() {
+				game.AddNewQuestionRound()
+			}
+			return nil
+		}
+		b := q.CurrentBettingRound()
+		if b.IsFinished() {
+			if q.IsFinished() {
+				if err := q.DistributePot(); err != nil {
+					return err
+				}
+				if !game.IsFinished() {
 					game.AddNewQuestionRound()
 				}
 			} else {
-				cqr.AddNewBettingRound()
+				q.AddNewBettingRound()
 			}
 		}
-	}
-
-	game.Save(ctx, client)
-
-	logger.WithFields(logrus.Fields{
-		"game":            game.ID,
-		"numberOfPlayers": len(game.Players),
-		"participants":    strings.Join(game.Participants()[:], ", "),
-	}).Info("player removed")
-
-	return true, nil
+		return nil
+	})
+	return err == nil, err
 }

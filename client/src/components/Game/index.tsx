@@ -152,7 +152,13 @@ function GameComponent() {
     if (!player) throw new Error("Player not found")
 
     try {
-      await placeBetRequest({ gameId: game.id, playerId: player.id, amount })
+      if (!currentQuestionRound || !currentBettingRound) throw new Error("No current betting round")
+      await placeBetRequest({
+        gameId: game.id, playerId: player.id, amount,
+        questionIndex: game.questionRounds.length - 1,
+        bettingIndex: currentQuestionRound.bettingRounds.length - 1,
+        betCount: currentBettingRound.bets.length + currentQuestionRound.foldedPlayerIds.length,
+      })
     } catch (error) {
       errorHandler(error as unknown as Error)
     }

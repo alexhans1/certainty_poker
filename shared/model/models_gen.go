@@ -19,6 +19,9 @@ type BettingRound struct {
 }
 
 type Game struct {
+	CoinSupply     int              `firestore:"coinSupply,omitempty"`
+	RetiredCoins   int              `firestore:"retiredCoins,omitempty"`
+	Revision       int              `firestore:"revision"`
 	ID             string           `firestore:"id,omitempty"`
 	Players        []*Player        `firestore:"players"`
 	QuestionRounds []*QuestionRound `firestore:"questionRounds"`

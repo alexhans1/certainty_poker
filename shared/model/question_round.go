@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/alexhans1/certainty_poker/shared/helpers"
-	poker "github.com/alexhans1/poker-chip-allocation"
 )
 
 // CurrentBettingRound returns the last element of the game's QuestionRounds slice
@@ -88,26 +87,50 @@ func (q *QuestionRound) Rank() [][]string {
 }
 
 // DistributePot determines winner(s), allocates money accordingly
-func (q *QuestionRound) DistributePot() {
-	playerBets := q.playerBets()
-	rank := q.Rank()
-
-	q.Results = make([]*QuestionRoundResult, 0)
-	winnings := poker.Allocate(rank, playerBets)
-	for playerID, amountWon := range winnings {
-		moneyDiff := amountWon - FindPlayer(q.Game.Players, playerID).MoneyInQuestionRound()
-		if moneyDiff != 0 {
-			q.Results = append(q.Results, &QuestionRoundResult{
-				PlayerID:      playerID,
-				ChangeInMoney: moneyDiff,
-			})
+func (q *QuestionRound) DistributePot() error {
+	if q.IsOver {
+		return errors.New("pot already distributed")
+	}
+	bets := q.playerBets()
+	order := make([]string, 0, len(q.Game.Players))
+	for i, p := range q.Game.Players {
+		if p.ID == q.Game.DealerID {
+			for offset := 1; offset <= len(q.Game.Players); offset++ {
+				order = append(order, q.Game.Players[(i+offset)%len(q.Game.Players)].ID)
+			}
+			break
 		}
-		if amountWon > 0 {
-			player := FindPlayer(q.Game.Players, playerID)
-			player.Money += amountWon
+	}
+	winnings := allocateWholeCoins(q.Rank(), bets, order)
+	totalBet, totalPaid := 0, 0
+	for id, n := range bets {
+		if n < 0 || q.Game.FindPlayer(id) == nil {
+			return errors.New("invalid pot contribution")
+		}
+		totalBet += n
+	}
+	for id, n := range winnings {
+		if n < 0 || q.Game.FindPlayer(id) == nil {
+			return errors.New("invalid payout")
+		}
+		totalPaid += n
+	}
+	if totalBet != totalPaid {
+		return errors.New("pot allocation does not conserve coins")
+	}
+	q.Results = make([]*QuestionRoundResult, 0)
+	for _, p := range q.Game.Players {
+		amount := winnings[p.ID]
+		if delta := amount - bets[p.ID]; delta != 0 {
+			q.Results = append(q.Results, &QuestionRoundResult{PlayerID: p.ID, ChangeInMoney: delta})
+		}
+		p.Money += amount
+		if p.Money > 0 {
+			p.IsDead = false
 		}
 	}
 	q.IsOver = true
+	return nil
 }
 
 // Fold adds a player to the FoldedPlayerId List of the question round

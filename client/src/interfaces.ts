@@ -74,6 +74,7 @@ export interface QuestionRound {
 }
 
 export interface Game {
+  revision?: number
   id: string
   setNames: string[]
   players: Player[]
@@ -84,6 +85,9 @@ export interface Game {
 }
 
 export interface BetInput {
+  questionIndex: number
+  bettingIndex: number
+  betCount: number
   gameId: Game["id"]
   playerId: Player["id"]
   amount: number
