@@ -11,12 +11,12 @@ import (
 
 type RequestBody struct {
 	Data struct {
-		GameID        string `json:"gameId"`
-		PlayerID      string `json:"playerId"`
-		Amount        int    `json:"amount"`
-		QuestionIndex *int   `json:"questionIndex"`
-		BettingIndex  *int   `json:"bettingIndex"`
-		BetCount      *int   `json:"betCount"`
+		GameID   string `json:"gameId"`
+		PlayerID string `json:"playerId"`
+		Amount   int    `json:"amount"`
+		// ActionCount is the game's actionCount the client saw when the
+		// player acted. Requests without it come from an outdated client.
+		ActionCount *int `json:"actionCount"`
 	} `json:"data"`
 }
 
@@ -25,24 +25,14 @@ func init() {
 }
 
 func httpHandler(w http.ResponseWriter, r *http.Request) {
-	// extract gameId, playerId and amount from request body
+	// extract gameId, playerId, amount and actionCount from request body
 	var body RequestBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		api.WriteCallableError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid JSON body")
 		return
 	}
 	defer r.Body.Close()
 
-	success, err := handler.PlaceBet(body.Data.GameID, body.Data.PlayerID, body.Data.Amount, body.Data.QuestionIndex, body.Data.BettingIndex, body.Data.BetCount)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if success {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": nil})
-	} else {
-		w.WriteHeader(http.StatusInternalServerError)
-	}
+	err := handler.PlaceBet(body.Data.GameID, body.Data.PlayerID, body.Data.Amount, body.Data.ActionCount)
+	api.WriteCallableOutcome(w, "placeBet", err)
 }

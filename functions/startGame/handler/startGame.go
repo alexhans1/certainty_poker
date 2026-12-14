@@ -10,27 +10,23 @@ import (
 	"github.com/thoas/go-funk"
 )
 
-func StartGame(gameID string) (bool, error) {
+// StartGame deals the first question inside a Firestore transaction.
+func StartGame(gameID string) error {
 	ctx := context.Background()
 	projectID := os.Getenv("GOOGLE_PROJECT_ID")
 	if projectID == "" {
-		return false, errors.New("GOOGLE_PROJECT_ID not set")
+		return errors.New("GOOGLE_PROJECT_ID environment variable is not set")
 	}
 	client, err := firestore.NewClientWithDatabase(ctx, projectID, "certainty-poker")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer client.Close()
-	err = model.UpdateGame(ctx, client, gameID, func(game *model.Game) error {
-		if game.HasStarted() || game.IsOver {
-			return errors.New("game already started")
-		}
-		if len(game.Players) < 2 || len(game.Questions) == 0 {
-			return errors.New("not enough players or questions")
-		}
+
+	return model.UpdateGame(ctx, client, gameID, func(game *model.Game) error {
+		// Unchanged from before: funk.Shuffle returns a shuffled copy, which is
+		// discarded, so seats keep the joining order.
 		funk.Shuffle(game.Players)
-		game.AddNewQuestionRound()
-		return nil
+		return game.Start()
 	})
-	return err == nil, err
 }

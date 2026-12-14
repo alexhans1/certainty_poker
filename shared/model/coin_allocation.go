@@ -21,6 +21,24 @@ func allocateWholeCoins(rank [][]string, bets map[string]int, seatOrder []string
 	for i, id := range seatOrder {
 		priority[id] = i
 	}
+	// Consecutive layers with the same winners form one side pot, so an odd
+	// coin is only assigned where the pot really cannot be split evenly. This
+	// pays exactly what the previous allocator paid whenever that allocator
+	// did not lose coins to rounding.
+	var potWinners []string
+	pot := 0
+	pay := func() {
+		if pot == 0 {
+			return
+		}
+		for i, id := range potWinners {
+			paid[id] += pot / len(potWinners)
+			if i < pot%len(potWinners) {
+				paid[id]++
+			}
+		}
+		pot = 0
+	}
 	previous := 0
 	for _, level := range levels {
 		contributors := []string{}
@@ -31,7 +49,6 @@ func allocateWholeCoins(rank [][]string, bets map[string]int, seatOrder []string
 		}
 		increment := level - previous
 		previous = level
-		pot := increment * len(contributors)
 		var winners []string
 		for _, tied := range rank {
 			for _, id := range tied {
@@ -44,8 +61,8 @@ func allocateWholeCoins(rank [][]string, bets map[string]int, seatOrder []string
 			}
 		}
 		if len(winners) == 0 {
-			// No eligible player in this layer: return its contributions.
-			// This also handles an unmatched excess from a departed/folded player.
+			// No eligible player in this layer (or above it): return the
+			// contributions, e.g. an unmatched excess of a folded player.
 			for _, id := range contributors {
 				paid[id] += increment
 			}
@@ -62,12 +79,24 @@ func allocateWholeCoins(rank [][]string, bets map[string]int, seatOrder []string
 			}
 			return winners[i] < winners[j]
 		})
-		for i, id := range winners {
-			paid[id] += pot / len(winners)
-			if i < pot%len(winners) {
-				paid[id]++
-			}
+		if !sameIDs(winners, potWinners) {
+			pay()
+			potWinners = winners
+		}
+		pot += increment * len(contributors)
+	}
+	pay()
+	return paid
+}
+
+func sameIDs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-	return paid
+	return true
 }

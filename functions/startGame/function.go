@@ -23,21 +23,11 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 	// extract gameId from request body
 	var body RequestBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		api.WriteCallableError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid JSON body")
 		return
 	}
 	defer r.Body.Close()
 
-	success, err := handler.StartGame(body.Data.GameID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if success {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": nil})
-	} else {
-		w.WriteHeader(http.StatusInternalServerError)
-	}
+	err := handler.StartGame(body.Data.GameID)
+	api.WriteCallableOutcome(w, "startGame", err)
 }

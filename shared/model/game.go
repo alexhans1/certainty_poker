@@ -108,7 +108,9 @@ func (g *Game) AddNewPlayer(name string) *Player {
 	return newPlayer
 }
 
-// RemovePlayer adds a new player
+// RemovePlayer removes a player. Once the game has started, their stack and
+// their bets in the open question round are withdrawn from play and recorded
+// in RetiredCoins (they are not paid to the other players).
 func (g *Game) RemovePlayer(playerID string) {
 	p := g.FindPlayer(playerID)
 	if p == nil {
@@ -173,15 +175,26 @@ func (g *Game) RemovePlayer(playerID string) {
 		}
 	}
 	if b != nil && b.CurrentPlayer != nil && b.CurrentPlayer.ID == playerID {
+		// Hand the turn to the next player who can still bet. If nobody can
+		// (everyone left is all-in), give it to the next player still in the
+		// pot so that they can send the zero-coin action that ends the round.
 		b.CurrentPlayer = nil
-		if len(next) > 0 {
-			b.CurrentPlayer = next[0]
-		}
 		for _, candidate := range next {
 			if candidate.IsActionable() {
 				b.CurrentPlayer = candidate
 				break
 			}
+		}
+		if b.CurrentPlayer == nil {
+			for _, candidate := range next {
+				if candidate.IsActive() {
+					b.CurrentPlayer = candidate
+					break
+				}
+			}
+		}
+		if b.CurrentPlayer == nil && len(next) > 0 {
+			b.CurrentPlayer = next[0]
 		}
 	}
 }
@@ -323,6 +336,12 @@ func (game *Game) postProcessFromFirestore() {
 			if qr.DeadPlayerGuesses == nil {
 				qr.DeadPlayerGuesses = []*Guess{}
 			}
+			// Firestore decodes an empty array as nil, which would be written
+			// back as null. Keep "settled with no net change" as [] so that it
+			// cannot be confused with a missing settlement.
+			if qr.IsOver && qr.Results == nil {
+				qr.Results = []*QuestionRoundResult{}
+			}
 			if qr.BettingRounds == nil {
 				qr.BettingRounds = []*BettingRound{}
 			} else {
@@ -356,6 +375,9 @@ func (game *Game) postProcessFromFirestore() {
 
 }
 
+// Save overwrites the whole game document outside of a transaction.
+//
+// Deprecated: concurrent writers can overwrite each other. Use UpdateGame.
 func (g *Game) Save(ctx context.Context, client *firestore.Client) error {
 	ref := client.Collection("games").Doc(g.ID)
 	// Clean the game object to remove circular references
@@ -389,8 +411,12 @@ func (g *Game) clean() *Game {
 		for _, br := range qr.BettingRounds {
 			cleanedBR := *br
 			cleanedBR.QuestionRound = nil // Remove QuestionRound reference
-			if cleanedBR.CurrentPlayer != nil {
-				cleanedBR.CurrentPlayer.Game = nil // Remove Player reference
+			if br.CurrentPlayer != nil {
+				// Copy rather than mutate: CurrentPlayer usually points at a
+				// live entry of g.Players.
+				currentPlayer := *br.CurrentPlayer
+				currentPlayer.Game = nil // Remove the circular reference
+				cleanedBR.CurrentPlayer = &currentPlayer
 			}
 			cleanedBettingRounds = append(cleanedBettingRounds, &cleanedBR)
 		}

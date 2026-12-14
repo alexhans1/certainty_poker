@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "deploy": "yarn build && firebase deploy",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\""
   },
   "dependencies": {
     "@emotion/react": "^11.13.5",
