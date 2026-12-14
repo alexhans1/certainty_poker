@@ -1,12 +1,11 @@
 // Import the functions you need from the SDKs you need
 import {
   addDoc,
-  arrayUnion,
   collection,
   doc,
   getFirestore,
+  runTransaction,
   Timestamp,
-  updateDoc,
 } from "firebase/firestore"
 import { v4 } from "uuid"
 import countryCodes from "../assets/countryCodes"
@@ -21,10 +20,32 @@ import {
   QuestionTypes,
   Set,
 } from "../interfaces"
+import {
+  GameUpdate,
+  guessUpdate,
+  joinUpdate,
+  revealUpdate,
+} from "./gameUpdates"
 
 const db = getFirestore(app, "certainty-poker")
 
 export default db
+
+// Reads the latest game state and writes the computed update in one
+// transaction, so concurrent writes from other players or the server are
+// never overwritten with an outdated copy.
+const updateLiveGame = async (
+  gameId: string,
+  computeUpdate: (live: Game) => GameUpdate | null,
+) => {
+  const ref = doc(db, "games", gameId)
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    if (!snap.exists()) throw new Error("Game not found")
+    const update = computeUpdate(snap.data() as Game)
+    if (update) tx.update(ref, { ...update })
+  })
+}
 
 export const createGame = async (
   selectedSets: Set[],
@@ -32,6 +53,7 @@ export const createGame = async (
 ) => {
   const newGame: Omit<Game, "id"> & { ttl: Timestamp } = {
     questionRounds: [],
+    revision: 0,
     questions: selectedSets.reduce<Question[]>((acc, set) => {
       return [...acc, ...set.questions]
     }, []),
@@ -57,10 +79,9 @@ export const createPlayer = async (
     isDead: false,
   }
 
-  // Add the player to the players array
-  await updateDoc(doc(db, "games", gameId), {
-    players: arrayUnion(player),
-  })
+  // Add the player inside a transaction so that nobody can join a game that
+  // has already started.
+  await updateLiveGame(gameId, (live) => joinUpdate(live, player))
   onComplete(player.id)
 }
 
@@ -69,25 +90,13 @@ export const addGuess = async (
   questionRounds: QuestionRound[],
   currentQuestionRound: QuestionRound,
   guess: Guess,
-  isDeadPlayer: boolean = false,
 ) => {
-  const updatedQuestionRound = { ...currentQuestionRound }
-
-  if (isDeadPlayer) {
-    updatedQuestionRound.deadPlayerGuesses = [
-      ...(currentQuestionRound.deadPlayerGuesses || []),
-      guess,
-    ]
-  } else {
-    updatedQuestionRound.guesses = [...currentQuestionRound.guesses, guess]
-  }
-
-  const updatedQuestionRounds = [...questionRounds]
-  updatedQuestionRounds[updatedQuestionRounds.length - 1] = updatedQuestionRound
-
-  await updateDoc(doc(db, "games", gameId), {
-    questionRounds: updatedQuestionRounds,
-  })
+  const index = questionRounds.indexOf(currentQuestionRound)
+  if (index < 0) return
+  const questionText = currentQuestionRound.question.question
+  await updateLiveGame(gameId, (live) =>
+    guessUpdate(live, index, questionText, guess),
+  )
 }
 
 export const uploadQuestions = async (
@@ -114,21 +123,10 @@ export const revealGuess = async (game: Game, playerId: string) => {
   if (!questionRound) {
     return
   }
-
-  if (questionRound.revealedGuesses.includes(playerId)) {
-    return
-  }
-
-  const updatedQuestionRound = {
-    ...questionRound,
-    revealedGuesses: [...questionRound.revealedGuesses, playerId],
-  }
-
-  const updatedQuestionRounds = [...game.questionRounds]
-  const currentQuestionRoundIndex = game.questionRounds.indexOf(questionRound)
-  updatedQuestionRounds[currentQuestionRoundIndex] = updatedQuestionRound
-
-  await updateDoc(doc(db, "games", game.id), {
-    questionRounds: updatedQuestionRounds,
-  })
+  const index = game.questionRounds.indexOf(questionRound)
+  if (index < 0) return
+  const questionText = questionRound.question.question
+  await updateLiveGame(game.id, (live) =>
+    revealUpdate(live, index, questionText, playerId),
+  )
 }

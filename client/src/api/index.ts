@@ -9,6 +9,13 @@ const handleError = (error: Error) => {
     console.error("error", error)
     return
   }
+  // The server rejected an outdated or repeated action (for example a double
+  // tap). The game snapshot is already, or will shortly be, up to date, so
+  // this is not worth interrupting the game for.
+  if ((error as { code?: string }).code === "functions/failed-precondition") {
+    console.warn("Action rejected by the server:", error.message)
+    return
+  }
   throw error
 }
 

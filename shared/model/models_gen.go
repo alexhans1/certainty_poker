@@ -19,6 +19,17 @@ type BettingRound struct {
 }
 
 type Game struct {
+	// CoinSupply is the total number of coins fixed when the game starts.
+	CoinSupply int `firestore:"coinSupply,omitempty"`
+	// RetiredCoins counts coins withdrawn from play by players who left.
+	RetiredCoins int `firestore:"retiredCoins,omitempty"`
+	// Revision is incremented by every write (server and client); security
+	// rules use it to reject blind updates from outdated clients.
+	Revision int `firestore:"revision"`
+	// ActionCount is incremented by every server-side game action (start,
+	// bet, fold, leave). Bet requests must echo it, so stale, repeated or
+	// delayed requests are rejected.
+	ActionCount    int              `firestore:"actionCount"`
 	ID             string           `firestore:"id,omitempty"`
 	Players        []*Player        `firestore:"players"`
 	QuestionRounds []*QuestionRound `firestore:"questionRounds"`

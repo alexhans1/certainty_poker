@@ -108,44 +108,95 @@ func (g *Game) AddNewPlayer(name string) *Player {
 	return newPlayer
 }
 
-// RemovePlayer adds a new player
+// RemovePlayer removes a player. Once the game has started, their stack and
+// their bets in the open question round are withdrawn from play and recorded
+// in RetiredCoins (they are not paid to the other players).
 func (g *Game) RemovePlayer(playerID string) {
-	remainingPlayers := []*Player{}
-
+	p := g.FindPlayer(playerID)
+	if p == nil {
+		return
+	}
+	// Preserve the existing departure rule, but account for withdrawn coins.
 	if g.HasStarted() {
-		cqr := g.CurrentQuestionRound()
-		cbr := cqr.CurrentBettingRound()
-
-		if playerID == cbr.CurrentPlayer.ID {
-			cbr.MoveToNextPlayer()
-		}
-
-		if playerID == g.DealerID {
-			g.DealerID = g.Dealer().FindNextInPlayer().ID
-		}
-
-		for _, br := range cqr.BettingRounds {
-			for i, bet := range br.Bets {
+		g.RetiredCoins += p.Money
+	}
+	q := g.CurrentQuestionRound()
+	var b *BettingRound
+	if q != nil && !q.IsOver && !g.IsOver {
+		b = q.CurrentBettingRound()
+		for _, br := range q.BettingRounds {
+			kept := make([]*Bet, 0, len(br.Bets))
+			for _, bet := range br.Bets {
 				if bet.PlayerID == playerID {
-					br.Bets = append(br.Bets[:i], br.Bets[i+1:]...)
+					g.RetiredCoins += bet.Amount
+				} else {
+					kept = append(kept, bet)
+				}
+			}
+			br.Bets = kept
+		}
+		kept := make([]*Guess, 0, len(q.Guesses))
+		for _, guess := range q.Guesses {
+			if guess.PlayerID != playerID {
+				kept = append(kept, guess)
+			}
+		}
+		q.Guesses = kept
+	}
+	// Capture clockwise seat order before deleting the departing player.
+	next := make([]*Player, 0, len(g.Players)-1)
+	for i, candidate := range g.Players {
+		if candidate.ID == playerID {
+			for offset := 1; offset < len(g.Players); offset++ {
+				next = append(next, g.Players[(i+offset)%len(g.Players)])
+			}
+			break
+		}
+	}
+	remaining := make([]*Player, 0, len(next))
+	for _, candidate := range g.Players {
+		if candidate.ID != playerID {
+			remaining = append(remaining, candidate)
+		}
+	}
+	g.Players = remaining
+	if g.DealerID == playerID {
+		g.DealerID = "unassigned"
+		if len(next) > 0 {
+			g.DealerID = next[0].ID
+		}
+		if q != nil && !q.IsOver {
+			for _, candidate := range next {
+				if !candidate.IsOutGame() {
+					g.DealerID = candidate.ID
+					break
 				}
 			}
 		}
-
-		for i, guess := range cqr.Guesses {
-			if guess.PlayerID == playerID {
-				cqr.Guesses = append(cqr.Guesses[:i], cqr.Guesses[i+1:]...)
+	}
+	if b != nil && b.CurrentPlayer != nil && b.CurrentPlayer.ID == playerID {
+		// Hand the turn to the next player who can still bet. If nobody can
+		// (everyone left is all-in), give it to the next player still in the
+		// pot so that they can send the zero-coin action that ends the round.
+		b.CurrentPlayer = nil
+		for _, candidate := range next {
+			if candidate.IsActionable() {
+				b.CurrentPlayer = candidate
+				break
 			}
 		}
-	}
-
-	for _, p := range g.Players {
-		if p.ID != playerID {
-			remainingPlayers = append(remainingPlayers, p)
+		if b.CurrentPlayer == nil {
+			for _, candidate := range next {
+				if candidate.IsActive() {
+					b.CurrentPlayer = candidate
+					break
+				}
+			}
+		}
+		if b.CurrentPlayer == nil && len(next) > 0 {
+			b.CurrentPlayer = next[0]
 		}
 	}
-
-	g.Players = remainingPlayers
 }
 
 // InPlayers returns the players that are not out of the game
@@ -285,6 +336,12 @@ func (game *Game) postProcessFromFirestore() {
 			if qr.DeadPlayerGuesses == nil {
 				qr.DeadPlayerGuesses = []*Guess{}
 			}
+			// Firestore decodes an empty array as nil, which would be written
+			// back as null. Keep "settled with no net change" as [] so that it
+			// cannot be confused with a missing settlement.
+			if qr.IsOver && qr.Results == nil {
+				qr.Results = []*QuestionRoundResult{}
+			}
 			if qr.BettingRounds == nil {
 				qr.BettingRounds = []*BettingRound{}
 			} else {
@@ -296,7 +353,7 @@ func (game *Game) postProcessFromFirestore() {
 					if br.QuestionRound == nil {
 						br.QuestionRound = qr
 					}
-					if br.CurrentPlayer.Game == nil {
+					if br.CurrentPlayer != nil && br.CurrentPlayer.Game == nil {
 						br.CurrentPlayer.Game = game
 					}
 				}
@@ -318,6 +375,9 @@ func (game *Game) postProcessFromFirestore() {
 
 }
 
+// Save overwrites the whole game document outside of a transaction.
+//
+// Deprecated: concurrent writers can overwrite each other. Use UpdateGame.
 func (g *Game) Save(ctx context.Context, client *firestore.Client) error {
 	ref := client.Collection("games").Doc(g.ID)
 	// Clean the game object to remove circular references
@@ -351,8 +411,12 @@ func (g *Game) clean() *Game {
 		for _, br := range qr.BettingRounds {
 			cleanedBR := *br
 			cleanedBR.QuestionRound = nil // Remove QuestionRound reference
-			if cleanedBR.CurrentPlayer != nil {
-				cleanedBR.CurrentPlayer.Game = nil // Remove Player reference
+			if br.CurrentPlayer != nil {
+				// Copy rather than mutate: CurrentPlayer usually points at a
+				// live entry of g.Players.
+				currentPlayer := *br.CurrentPlayer
+				currentPlayer.Game = nil // Remove the circular reference
+				cleanedBR.CurrentPlayer = &currentPlayer
 			}
 			cleanedBettingRounds = append(cleanedBettingRounds, &cleanedBR)
 		}

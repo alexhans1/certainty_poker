@@ -74,6 +74,11 @@ export interface QuestionRound {
 }
 
 export interface Game {
+  // Incremented by every write; used by the security rules to reject blind
+  // updates from outdated clients.
+  revision?: number
+  // Incremented by every server-side action. Bets must echo it.
+  actionCount?: number
   id: string
   setNames: string[]
   players: Player[]
@@ -84,6 +89,8 @@ export interface Game {
 }
 
 export interface BetInput {
+  // The game's actionCount when the player acted; stale bets are rejected.
+  actionCount: number
   gameId: Game["id"]
   playerId: Player["id"]
   amount: number
